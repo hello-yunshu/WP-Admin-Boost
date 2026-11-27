@@ -2,10 +2,10 @@
 
 /**
  * Plugin Name: WP Admin Boost
- * Description: 使用jsdelivr加速WordPress的后台核心小文件与插件小文件，大幅提高后台访问速度。
+ * Description: 可将 WordPress 后台静态资源切换到 CDN。
  * Author: 云云朮
  * Author URI:https://www.idleleo.com/
- * Version: 1.0.5
+ * Version: 1.0.6
  * Network: True
  * License: GPLv3 or later
  * License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -24,6 +24,7 @@ class WP_ADMIN_BOOST
     private $plugins;
     private $active_plugins;
     private $blocked_plugins;
+    private $allowed_plugins;
 
     public function __construct()
     {
@@ -31,6 +32,7 @@ class WP_ADMIN_BOOST
         $this->plugins = null;
         $this->active_plugins = null;
         $this->blocked_plugins = null;
+        $this->allowed_plugins = null;
         $this->page_url = $this->is_network_settings
             ? network_admin_url('settings.php?page=wp-admin-boost')
             : admin_url('options-general.php?page=wp-admin-boost');
@@ -139,20 +141,31 @@ class WP_ADMIN_BOOST
 
     public function field_admin_plugin()
     {
-        $this->field_cb('wpab_admin_plugin', '将所有激活的插件小文件切换为公共资源，进一步加快管理后台访问速度，<b>注意！请仔细检查是否兼容</b>', true);
+        $this->field_cb('wpab_admin_plugin', '仅加速下方明确勾选的插件资源。请确认 CDN 上存在该插件版本的公开文件。', true);
     }
 
     public function field_select_block_plugin()
     {
-        $ntap = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
-        $apl = (array) get_option('active_plugins', []);
+        $allowed = (array) $this->get_option_value('wpab_allow_plugins', []);
+        $active = (array) get_option('active_plugins', []);
         if (is_multisite()) {
-            $apl = array_merge($apl, array_keys((array) get_site_option('active_sitewide_plugins', [])));
+            foreach (get_sites(['fields' => 'ids', 'number' => 0]) as $site_id) {
+                switch_to_blog($site_id);
+                $active = array_merge($active, (array) get_option('active_plugins', []));
+                restore_current_blog();
+            }
+            $active = array_merge($active, array_keys((array) get_site_option('active_sitewide_plugins', [])));
         }
         $plugins = get_plugins();
+        $plugin_roots = [];
+        foreach (array_unique($active) as $plugin_file) {
+            if (isset($plugins[$plugin_file])) {
+                $plugin_roots[explode('/', $plugin_file)[0]] = $plugins[$plugin_file];
+            }
+        }
     ?>
         <p class="description">
-            请选择需要<b>禁用</b>加速的插件：
+            仅勾选你确认 CDN 上存在对应版本公开文件的插件：
         </p>
         <table>
             <thead>
@@ -164,26 +177,23 @@ class WP_ADMIN_BOOST
                         版本号
                     </th>
                     <th>
-                        禁用
+                        允许加速
                     </th>
                 </tr>
             </thead>
             <tbody>
                 <?php
-                foreach (array_unique($apl) as $p) {
-                    $path = explode("/", $p);
-                    if (isset($plugins[$p])) {
+                foreach ($plugin_roots as $slug => $plugin) {
                 ?>
                         <tr>
-                            <td><?php echo esc_html($plugins[$p]['Name']); ?></td>
-                            <td><?php echo esc_html($plugins[$p]['Version']); ?></td>
-                            <td><label><input type="checkbox" value="<?php echo esc_attr($path[0]); ?>" name="block_activate_plugin[]" <?php if (in_array($path[0], $ntap, true)) {
+                            <td><?php echo esc_html($plugin['Name']); ?></td>
+                            <td><?php echo esc_html($plugin['Version']); ?></td>
+                            <td><label><input type="checkbox" value="<?php echo esc_attr($slug); ?>" name="allow_plugins[]" <?php if (in_array($slug, $allowed, true)) {
                                                                                                                                     echo 'checked="checked"';
                                                                                                                                 } ?>></label></td>
                         </tr>
                 <?php
                     }
-                }
                 ?>
             </tbody>
         </table>
@@ -262,14 +272,14 @@ class WP_ADMIN_BOOST
             if (is_multisite()) {
                 $this->active_plugins = array_merge($this->active_plugins, array_keys((array) get_site_option('active_sitewide_plugins', [])));
             }
-            $this->blocked_plugins = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
+            $this->allowed_plugins = (array) $this->get_option_value('wpab_allow_plugins', []);
         }
         foreach (array_unique($this->active_plugins) as $plugin_file) {
             if (empty($this->plugins[$plugin_file]) || strpos($plugin_file, '/') === false) {
                 continue;
             }
             $plugin_root = explode('/', $plugin_file)[0];
-            if (in_array($plugin_root, $this->blocked_plugins, true)) {
+            if (!in_array($plugin_root, $this->allowed_plugins, true)) {
                 continue;
             }
             $plugin_base = trailingslashit(plugins_url('', WP_PLUGIN_DIR . '/' . $plugin_root . '/' . $plugin_root . '.php'));
@@ -314,6 +324,8 @@ class WP_ADMIN_BOOST
             }
             $blocked = isset($_POST['block_activate_plugin']) ? (array) wp_unslash($_POST['block_activate_plugin']) : [];
             $this->update_option_value('wpab_block_activate_plugin', implode(',', array_map('sanitize_text_field', $blocked)));
+            $allowed = isset($_POST['allow_plugins']) ? (array) wp_unslash($_POST['allow_plugins']) : [];
+            $this->update_option_value('wpab_allow_plugins', array_values(array_unique(array_map('sanitize_text_field', $allowed))));
             echo '<div class="notice notice-success settings-error is-dismissible"><p><strong>设置已保存</strong></p></div>';
         }
 

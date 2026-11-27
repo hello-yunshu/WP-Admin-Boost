@@ -5,11 +5,11 @@ Tags: performance, cdn, speed, freecdn
 Requires at least: 5.5
 Tested up to: 5.6
 Requires PHP: 7.4
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 License: GPLv3 or later
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
-使用jsdelivr加速WordPress的后台核心小文件与插件小文件，大幅提高后台访问速度。
+可将 WordPress 后台静态资源切换到 CDN，实际效果取决于网络环境。
  
 == Description ==
  
@@ -17,7 +17,7 @@ License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
 ## 插件功能
 
-使用jsdelivr加速WordPress的后台核心小文件与插件小文件，大幅提高后台访问速度。支持自定义加速插件。
+可将 WordPress 后台静态资源切换到 CDN。实际效果取决于访问者网络、资源缓存与 CDN 节点。
 
 ## 注意事项
 
@@ -51,6 +51,11 @@ License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
 == Changelog ==
  
+= 1.0.6 =
+* 插件 CDN 改为逐插件明确允许。
+* 多站点排除列表汇总各子站启用的插件。
+* 修正文案，移除未经验证的提速承诺。
+
 = 1.0.5 =
 * 修复后台 CDN 预连接输出。
 * 迁移多站点旧配置并减少重复扫描。
