@@ -5,7 +5,7 @@
  * Description: 使用jsdelivr加速WordPress的后台核心小文件与插件小文件，大幅提高后台访问速度。
  * Author: 云云朮
  * Author URI:https://www.idleleo.com/
- * Version: 1.0.4
+ * Version: 1.0.5
  * Network: True
  * License: GPLv3 or later
  * License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -21,10 +21,16 @@ class WP_ADMIN_BOOST
 {
     private $page_url;
     private $is_network_settings;
+    private $plugins;
+    private $active_plugins;
+    private $blocked_plugins;
 
     public function __construct()
     {
         $this->is_network_settings = is_multisite();
+        $this->plugins = null;
+        $this->active_plugins = null;
+        $this->blocked_plugins = null;
         $this->page_url = $this->is_network_settings
             ? network_admin_url('settings.php?page=wp-admin-boost')
             : admin_url('options-general.php?page=wp-admin-boost');
@@ -54,7 +60,7 @@ class WP_ADMIN_BOOST
             if (!(defined('DOING_AJAX') && DOING_AJAX)) {
                 add_filter('script_loader_src', [$this, 'filter_asset_url']);
                 add_filter('style_loader_src', [$this, 'filter_asset_url']);
-                add_filter('wp_resource_hints', [$this, 'filter_resource_hints'], 10, 2);
+                add_action('admin_head', [$this, 'print_preconnect_hints'], 1);
             }
         }
         if (is_admin()) {
@@ -202,7 +208,22 @@ class WP_ADMIN_BOOST
 
     private function get_option_value($name, $default = '')
     {
-        return $this->is_network_settings ? get_site_option($name, $default) : get_option($name, $default);
+        if (!$this->is_network_settings) {
+            return get_option($name, $default);
+        }
+        $value = get_site_option($name, false);
+        if ($value !== false) {
+            return $value;
+        }
+        $main_site_id = get_main_site_id();
+        switch_to_blog($main_site_id);
+        $legacy_value = get_option($name, false);
+        restore_current_blog();
+        if ($legacy_value !== false) {
+            update_site_option($name, $legacy_value);
+            return $legacy_value;
+        }
+        return $default;
     }
 
     private function update_option_value($name, $value)
@@ -226,27 +247,29 @@ class WP_ADMIN_BOOST
         }
 
         if ($this->get_option_value('wpab_admin_googlefonts', '2') === '1') {
-            $src = str_replace('fonts.googleapis.com', 'fonts.font.im', $src);
+            $src = preg_replace('~^(https?:)?//fonts\.googleapis\.com(?=[:/])~i', '$1//fonts.font.im', $src);
         }
         if ($this->get_option_value('wpab_admin_googleajax', '2') === '1') {
-            $src = str_replace('ajax.googleapis.com', 'ajax.proxy.ustclug.org', $src);
+            $src = preg_replace('~^(https?:)?//ajax\.googleapis\.com(?=[:/])~i', '$1//ajax.proxy.ustclug.org', $src);
         }
 
         if ($this->get_option_value('wpab_admin_plugin', '2') !== '1') {
             return $src;
         }
-        $plugins = get_plugins();
-        $active = (array) get_option('active_plugins', []);
-        $blocked = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
-        if (is_multisite()) {
-            $active = array_merge($active, array_keys((array) get_site_option('active_sitewide_plugins', [])));
+        if ($this->plugins === null) {
+            $this->plugins = get_plugins();
+            $this->active_plugins = (array) get_option('active_plugins', []);
+            if (is_multisite()) {
+                $this->active_plugins = array_merge($this->active_plugins, array_keys((array) get_site_option('active_sitewide_plugins', [])));
+            }
+            $this->blocked_plugins = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
         }
-        foreach (array_unique($active) as $plugin_file) {
-            if (empty($plugins[$plugin_file]) || strpos($plugin_file, '/') === false) {
+        foreach (array_unique($this->active_plugins) as $plugin_file) {
+            if (empty($this->plugins[$plugin_file]) || strpos($plugin_file, '/') === false) {
                 continue;
             }
             $plugin_root = explode('/', $plugin_file)[0];
-            if (in_array($plugin_root, $blocked, true)) {
+            if (in_array($plugin_root, $this->blocked_plugins, true)) {
                 continue;
             }
             $plugin_base = trailingslashit(plugins_url('', WP_PLUGIN_DIR . '/' . $plugin_root . '/' . $plugin_root . '.php'));
@@ -254,17 +277,13 @@ class WP_ADMIN_BOOST
                 continue;
             }
             $relative = substr($src, strlen($plugin_base));
-            return sprintf('https://cdn.jsdelivr.net/wp/plugins/%s/tags/%s/%s', rawurlencode($plugin_root), rawurlencode($plugins[$plugin_file]['Version']), $relative);
+            return sprintf('https://cdn.jsdelivr.net/wp/plugins/%s/tags/%s/%s', rawurlencode($plugin_root), rawurlencode($this->plugins[$plugin_file]['Version']), $relative);
         }
         return $src;
     }
 
-    public function filter_resource_hints($hints, $relation_type)
+    public function print_preconnect_hints()
     {
-        if (!is_admin() || $relation_type !== 'preconnect') {
-            return $hints;
-        }
-
         $hosts = [];
         if ($this->get_option_value('wpab_admin', '2') === '1' || $this->get_option_value('wpab_admin_plugin', '2') === '1') {
             $hosts[] = 'https://cdn.jsdelivr.net';
@@ -276,12 +295,9 @@ class WP_ADMIN_BOOST
             $hosts[] = 'https://ajax.proxy.ustclug.org';
         }
 
-        foreach ($hosts as $host) {
-            if (!in_array($host, $hints, true)) {
-                $hints[] = $host;
-            }
+        foreach (array_unique($hosts) as $host) {
+            printf('<link rel="preconnect" href="%s" crossorigin />\n', esc_url($host));
         }
-        return $hints;
     }
 
     public function options_page_html()

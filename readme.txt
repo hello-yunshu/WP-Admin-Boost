@@ -5,7 +5,7 @@ Tags: performance, cdn, speed, freecdn
 Requires at least: 5.5
 Tested up to: 5.6
 Requires PHP: 7.4
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 License: GPLv3 or later
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -51,6 +51,11 @@ License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
 == Changelog ==
  
+= 1.0.5 =
+* 修复后台 CDN 预连接输出。
+* 迁移多站点旧配置并减少重复扫描。
+* 仅替换 Google 资源 URL 的主机名。
+
 = 1.0.4 =
 * 加固设置保存校验，修复空排除列表与多站点配置处理。
 * 通过 WordPress 资源钩子改写 CDN 地址并预连接 CDN。
