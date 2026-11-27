@@ -5,21 +5,29 @@
  * Description: 使用jsdelivr加速WordPress的后台核心小文件与插件小文件，大幅提高后台访问速度。
  * Author: 云云朮
  * Author URI:https://www.idleleo.com/
- * Version: 1.0.3
+ * Version: 1.0.4
  * Network: True
  * License: GPLv3 or later
  * License URI: http://www.gnu.org/licenses/gpl-3.0.html
  */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
 
 (new WP_ADMIN_BOOST)->init();
 
 class WP_ADMIN_BOOST
 {
     private $page_url;
+    private $is_network_settings;
 
     public function __construct()
     {
-        $this->page_url = network_admin_url(is_multisite() ? 'settings.php?page=wp-admin-boost' : 'options-general.php?page=wp-admin-boost');
+        $this->is_network_settings = is_multisite();
+        $this->page_url = $this->is_network_settings
+            ? network_admin_url('settings.php?page=wp-admin-boost')
+            : admin_url('options-general.php?page=wp-admin-boost');
     }
 
     public function init()
@@ -30,19 +38,6 @@ class WP_ADMIN_BOOST
                     [sprintf('<a href="%s">%s</a>', $this->page_url, '设置')],
                     $links
                 );
-            });
-
-            update_option("wpab_admin", get_option('wpab_admin') ?: '2');
-            update_option("wpab_admin_googlefonts", get_option('wpab_admin_googlefonts') ?: '2');
-            update_option("wpab_admin_googleajax", get_option('wpab_admin_googleajax') ?: '2');
-            update_option("wpab_admin_plugin", get_option('wpab_admin_plugin') ?: '2');
-            update_option("wpab_block_activate_plugin", get_option('wpab_block_activate_plugin') ?: '');
-            register_deactivation_hook(__FILE__, function () {
-                delete_option("wpab_admin");
-                delete_option("wpab_admin_googlefonts");
-                delete_option("wpab_admin_googleajax");
-                delete_option("wpab_admin_plugin");
-                delete_option("wpab_block_activate_plugin");
             });
 
             add_action(is_multisite() ? 'network_admin_menu' : 'admin_menu', function () {
@@ -56,56 +51,14 @@ class WP_ADMIN_BOOST
                 );
             });
 
-            if (get_option('wpab_admin') != 2 && !stristr($GLOBALS['wp_version'], 'alpha') && !stristr($GLOBALS['wp_version'], 'beta')) {
-                add_action('init', function () {
-                    ob_start(function ($buffer) {
-                        $buffer = preg_replace('~' . home_url('/') . '(wp-admin|wp-includes)/(css|js)/~', sprintf('//cdn.jsdelivr.net/gh/WordPress/WordPress@%s/$1/$2/', $GLOBALS['wp_version']), $buffer);
-                        return $buffer;
-                    });
-                });
-            };
-
             if (!(defined('DOING_AJAX') && DOING_AJAX)) {
-                if (get_option('wpab_admin_googlefonts') != 2) {
-                    $this->page_str_replace('str_replace', ['fonts.googleapis.com', 'fonts.font.im'], get_option('wpab_admin_googlefonts'));
-                }
-                if (get_option('wpab_admin_googleajax') != 2) {
-                    $this->page_str_replace('str_replace', ['ajax.googleapis.com', 'ajax.proxy.ustclug.org'], get_option('wpab_admin_googleajax'));
-                }
-            }
-
-            if (get_option('wpab_admin_plugin') == 1) {
-                add_action('init', 'panyi_admin_speedup');
-                function panyi_admin_speedup()
-                {
-                    ob_start(function ($buffer) {
-                        $apl = get_option('active_plugins');
-                        $plugins = get_plugins();
-                        if (get_option('wpab_block_activate_plugin')) {
-                            $block_speedup = explode(",", get_option('wpab_block_activate_plugin'));
-                        }
-                        foreach ($apl as $p) {
-                            if (isset($plugins[$p])) {
-                                $path = explode("/", $p);
-                                if (in_array($path[0], $block_speedup)) {
-                                    continue;
-                                }
-                                $buffer = preg_replace('~' . home_url('/') . 'wp-content/plugins/' . $path[0] . '/(.*).(css|js|woff|woff2|jpg|png|gif|svg|webp)~', sprintf('//cdn.jsdelivr.net/wp/plugins/' . $path[0] . '/tags/%s/$1.$2', $plugins[$p]['Version']), $buffer);
-                            }
-                        }
-                        return $buffer;
-                    });
-                }
+                add_filter('script_loader_src', [$this, 'filter_asset_url']);
+                add_filter('style_loader_src', [$this, 'filter_asset_url']);
+                add_filter('wp_resource_hints', [$this, 'filter_resource_hints'], 10, 2);
             }
         }
         if (is_admin()) {
             add_action('admin_init', function () {
-                register_setting('wpab', 'wpab_admin');
-                register_setting('wpab', 'wpab_admin_googlefonts');
-                register_setting('wpab', 'wpab_admin_googleajax');
-                register_setting('wpab', 'wpab_admin_plugin');
-                register_setting('wpab', 'wpab_block_activate_plugin');
-
                 add_settings_section(
                     'wpab_section_main',
                     '设置',
@@ -185,8 +138,11 @@ class WP_ADMIN_BOOST
 
     public function field_select_block_plugin()
     {
-        $ntap = explode(",", get_option('wpab_block_activate_plugin'));
-        $apl = get_option('active_plugins');
+        $ntap = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
+        $apl = (array) get_option('active_plugins', []);
+        if (is_multisite()) {
+            $apl = array_merge($apl, array_keys((array) get_site_option('active_sitewide_plugins', [])));
+        }
         $plugins = get_plugins();
     ?>
         <p class="description">
@@ -208,14 +164,14 @@ class WP_ADMIN_BOOST
             </thead>
             <tbody>
                 <?php
-                foreach ($apl as $p) {
+                foreach (array_unique($apl) as $p) {
                     $path = explode("/", $p);
                     if (isset($plugins[$p])) {
                 ?>
                         <tr>
-                            <td><?php echo $plugins[$p]['Name']; ?></td>
-                            <td><?php echo $plugins[$p]['Version']; ?></td>
-                            <td><label><input type="checkbox" value="<?php echo $path[0]; ?>" name="block_activate_plugin[]" <?php if (in_array($path[0], $ntap)) {
+                            <td><?php echo esc_html($plugins[$p]['Name']); ?></td>
+                            <td><?php echo esc_html($plugins[$p]['Version']); ?></td>
+                            <td><label><input type="checkbox" value="<?php echo esc_attr($path[0]); ?>" name="block_activate_plugin[]" <?php if (in_array($path[0], $ntap, true)) {
                                                                                                                                     echo 'checked="checked"';
                                                                                                                                 } ?>></label></td>
                         </tr>
@@ -230,7 +186,7 @@ class WP_ADMIN_BOOST
 
     private function field_cb($option_name, $description, $is_global = false)
     {
-        $option_value = get_option($option_name);
+        $option_value = $this->get_option_value($option_name, '2');
     ?>
         <label>
             <input type="radio" value="1" name="<?php echo $option_name; ?>" <?php checked($option_value, '1'); ?>><?php echo $is_global ? '启用&emsp;&emsp;' : '全局启用&emsp;&emsp;' ?>
@@ -244,49 +200,114 @@ class WP_ADMIN_BOOST
     <?php
     }
 
-    /**
-     * @param $replace_func string 要调用的字符串关键字替换函数
-     * @param $param array 传递给字符串替换函数的参数
-     * @param $level int 替换级别：1.全局替换 3.前台替换 4.后台替换
-     */
-    private function page_str_replace($replace_func, $param, $level)
+    private function get_option_value($name, $default = '')
     {
-        if ($level == 3 && is_admin()) {
-            return;
-        } elseif ($level == 4 && !is_admin()) {
-            return;
+        return $this->is_network_settings ? get_site_option($name, $default) : get_option($name, $default);
+    }
+
+    private function update_option_value($name, $value)
+    {
+        return $this->is_network_settings ? update_site_option($name, $value) : update_option($name, $value);
+    }
+
+    public function filter_asset_url($src)
+    {
+        if (!is_admin() || !is_string($src) || $src === '') {
+            return $src;
         }
 
-        add_action('init', function () use ($replace_func, $param) {
-            ob_start(function ($buffer) use ($replace_func, $param) {
-                $param[] = $buffer;
-                return call_user_func_array($replace_func, $param);
-            });
-        });
+        $version = isset($GLOBALS['wp_version']) ? $GLOBALS['wp_version'] : '';
+        if ($this->get_option_value('wpab_admin', '2') === '1'
+            && strpos($version, 'alpha') === false && strpos($version, 'beta') === false) {
+            $core_base = set_url_scheme(site_url());
+            if (strpos($src, $core_base . '/wp-includes/') === 0 || strpos($src, $core_base . '/wp-admin/') === 0) {
+                return sprintf('https://cdn.jsdelivr.net/gh/WordPress/WordPress@%s%s', rawurlencode($version), substr($src, strlen($core_base)));
+            }
+        }
+
+        if ($this->get_option_value('wpab_admin_googlefonts', '2') === '1') {
+            $src = str_replace('fonts.googleapis.com', 'fonts.font.im', $src);
+        }
+        if ($this->get_option_value('wpab_admin_googleajax', '2') === '1') {
+            $src = str_replace('ajax.googleapis.com', 'ajax.proxy.ustclug.org', $src);
+        }
+
+        if ($this->get_option_value('wpab_admin_plugin', '2') !== '1') {
+            return $src;
+        }
+        $plugins = get_plugins();
+        $active = (array) get_option('active_plugins', []);
+        $blocked = array_filter(array_map('trim', explode(',', (string) $this->get_option_value('wpab_block_activate_plugin', ''))));
+        if (is_multisite()) {
+            $active = array_merge($active, array_keys((array) get_site_option('active_sitewide_plugins', [])));
+        }
+        foreach (array_unique($active) as $plugin_file) {
+            if (empty($plugins[$plugin_file]) || strpos($plugin_file, '/') === false) {
+                continue;
+            }
+            $plugin_root = explode('/', $plugin_file)[0];
+            if (in_array($plugin_root, $blocked, true)) {
+                continue;
+            }
+            $plugin_base = trailingslashit(plugins_url('', WP_PLUGIN_DIR . '/' . $plugin_root . '/' . $plugin_root . '.php'));
+            if (strpos($src, $plugin_base) !== 0 || !preg_match('~\.(?:css|js|woff2?|jpe?g|png|gif|svg|webp)(?:[?#]|$)~i', $src)) {
+                continue;
+            }
+            $relative = substr($src, strlen($plugin_base));
+            return sprintf('https://cdn.jsdelivr.net/wp/plugins/%s/tags/%s/%s', rawurlencode($plugin_root), rawurlencode($plugins[$plugin_file]['Version']), $relative);
+        }
+        return $src;
+    }
+
+    public function filter_resource_hints($hints, $relation_type)
+    {
+        if (!is_admin() || $relation_type !== 'preconnect') {
+            return $hints;
+        }
+
+        $hosts = [];
+        if ($this->get_option_value('wpab_admin', '2') === '1' || $this->get_option_value('wpab_admin_plugin', '2') === '1') {
+            $hosts[] = 'https://cdn.jsdelivr.net';
+        }
+        if ($this->get_option_value('wpab_admin_googlefonts', '2') === '1') {
+            $hosts[] = 'https://fonts.font.im';
+        }
+        if ($this->get_option_value('wpab_admin_googleajax', '2') === '1') {
+            $hosts[] = 'https://ajax.proxy.ustclug.org';
+        }
+
+        foreach ($hosts as $host) {
+            if (!in_array($host, $hints, true)) {
+                $hints[] = $host;
+            }
+        }
+        return $hints;
     }
 
     public function options_page_html()
     {
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            update_option("wpab_admin", sanitize_text_field($_POST['wpab_admin']));
-            update_option("wpab_admin_googlefonts", sanitize_text_field($_POST['wpab_admin_googlefonts']));
-            update_option("wpab_admin_googleajax", sanitize_text_field($_POST['wpab_admin_googleajax']));
-            update_option("wpab_admin_plugin", sanitize_text_field($_POST['wpab_admin_plugin']));
-            update_option("wpab_block_activate_plugin", sanitize_text_field(implode(',', $_POST['block_activate_plugin'])));
-            echo '<div class="notice notice-success settings-error is-dismissible"><p><strong>设置已保存</strong></p></div>';
-        }
-
-        if (!current_user_can('manage_options')) {
+        $capability = $this->is_network_settings ? 'manage_network_options' : 'manage_options';
+        if (!current_user_can($capability)) {
             return;
+        }
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            check_admin_referer('wpab_save_settings', 'wpab_nonce');
+            foreach (['wpab_admin', 'wpab_admin_googlefonts', 'wpab_admin_googleajax', 'wpab_admin_plugin'] as $option) {
+                $value = isset($_POST[$option]) ? sanitize_text_field(wp_unslash($_POST[$option])) : '2';
+                $this->update_option_value($option, in_array($value, ['1', '2'], true) ? $value : '2');
+            }
+            $blocked = isset($_POST['block_activate_plugin']) ? (array) wp_unslash($_POST['block_activate_plugin']) : [];
+            $this->update_option_value('wpab_block_activate_plugin', implode(',', array_map('sanitize_text_field', $blocked)));
+            echo '<div class="notice notice-success settings-error is-dismissible"><p><strong>设置已保存</strong></p></div>';
         }
 
         settings_errors('wpab_messages');
     ?>
         <div class="wrap">
             <h1><?php echo esc_html(get_admin_page_title()); ?></h1>
-            <form action="<?php echo $this->page_url; ?>" method="post">
+            <form action="<?php echo esc_url($this->page_url); ?>" method="post">
                 <?php
-                settings_fields('wpab');
+                wp_nonce_field('wpab_save_settings', 'wpab_nonce');
                 do_settings_sections('wpab');
                 submit_button('保存配置');
                 ?>
